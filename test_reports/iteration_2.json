@@ -1,0 +1,41 @@
+{
+  "summary": "Restructure verified: subject create/enrollment/delete + timetable CRUD locked to admin/hod, teacher gets 403; CSE301 seeded with 3 slots (Mon Lab-204, Wed Room-305, Fri Lab-204); /api/timetable/week returns real-dated week with day_name/is_holiday/slots; teacher sees only own slots, student scoped to branch+semester; HOD scoped to own department; uneven durations (90/60/90 min) accepted; overlap returns 409. UI: teacher /teacher dashboard shows 'My subjects' with CSE301 + today section, /teacher/subjects is read-only with 'managed by your HOD/Admin' banner (no create/delete buttons), /timetable shows weekly grid with real dates and prev/today/next navigator. HOD /admin/subjects renders Subjects+Timetable mgmt with branch defaulted to CSE and teacher picker filtered to CSE teachers. Student /timetable shows CSE Sem 5 slots for current week. Backend pytest 27/28 passed.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "GET /api/attendance/student/{id}/summary", "issue": "TestAttendance.test_mark_and_summary_and_recovery flaky - asserts total_marked==4 but accumulates from prior runs (saw 5). Pre-existing test data drift, not a restructure regression."},
+      {"endpoint": "seed.py timetable seeding", "issue": "Idempotency check uses count==0; if any slot for CSE301 is deleted later (e.g. during exploratory testing), seeding never restores the missing ones. Consider per-(day,start_time) upsert instead. Repro: deleting all 3 slots manually -> backend restart re-seeds, but deleting just 1 slot -> never restored."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "Recharts ResponsiveContainer (student dashboard)", "issue": "Console warning width(-1)/height(-1) still present (carry-over from iteration 1)", "selector": "student-dashboard chart", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": ["/app/backend/tests/backend_test.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "(Low) Make seed_accounts() timetable seeding self-healing: insert missing (subject_id, day, start_time) combinations rather than gating on count==0.",
+    "(Low) Fix flaky test_mark_and_summary_and_recovery by clearing prior-run attendance for those dates before asserting (or scope to a unique date range per run).",
+    "(Carry-over) Improve contrast on StudentDashboard prediction hint text; add DialogDescription to admin Radix dialogs; fix Recharts width(-1) warning."
+  ],
+  "critical_code_review_comments": [
+    "routes/timetable.py list_slots() does an extra `db.subjects.find / db.users.find` per request - acceptable for small N but consider caching for HOD week views with many slots.",
+    "routes/timetable.py week_view() mutates the shared `slots` list while building day buckets (`s['_attached'] = ...`); harmless because slots are per-request, but cleaner to build day_slots from a deepcopy.",
+    "routes/subjects.py create_subject() uppercases `code` for storage but uniqueness check uses body.code.upper() AND department + semester only - two HODs in different semesters can reuse the same code, OK by spec.",
+    "routes/timetable.py overlap check is teacher-scoped only; does not flag a room/location double-booking. Consider adding location-scoped clash for completeness.",
+    "Frontend Timetable.jsx week navigator buttons lack data-testid (week-prev/week-today/week-next) which breaks deterministic Playwright; please add them.",
+    "/api/timetable still returns legacy `department`/`room` fields alongside `branch`/`location` for back-compat. Pick one schema and migrate to keep payloads small.",
+    "ManageSubjects.jsx Branch input is visually locked (placeholder 'CSE') for HOD but is not an actual disabled HTML input - relies on backend rejection. Add `disabled` + `value={user.department}` for HODs to prevent confusion."
+  ],
+  "updated_files": ["/app/backend/tests/backend_test.py"],
+  "success_rate": {"backend": "96% (27/28)", "frontend": "100% of restructure flows (teacher dashboard + read-only subjects + weekly timetable + HOD subjects-and-timetable + student timetable)"},
+  "test_credentials": "admin/Admin@123, hod.cse/Hod@123, teacher.anil/Teacher@123, 22bcs001/Student@123, 22bcs002/Student@123. Security answer 'delhi' (lowercased).",
+  "seed_data_creation": "Tests create TEST_* users + temporary subjects+slots; cleaned up after each test class. NOTE: I restarted the backend during testing because the seed timetable slots were missing (likely deleted by a prior iteration's exploratory testing). After restart the 3 CSE301 slots were re-seeded automatically.",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend test file at /app/backend/tests/backend_test.py now covers the new authz/scoping rules: TestSubjectsAuthz (4 tests) and TestTimetable (7 tests including week_view, overlap=409, uneven durations, teacher/student/HOD scoping). All restructure tests pass. The single failing test is the pre-existing TestAttendance.test_mark_and_summary_and_recovery which trips on cumulative attendance state from prior runs - not related to this iteration. If timetable slots disappear from DB, restart backend to trigger re-seeding (count==0 gate).",
+  "rca of the issue": "Initial UI showed '0 classes' on weekly timetable even though backend test_week_view passed. Root cause: at the time of UI test, the timetable collection was empty (slots had been deleted by a prior testing iteration's exploratory clicks). Backend restart re-seeded the 3 CSE301 slots and UI immediately rendered them correctly on /timetable for both teacher and student. Underlying weakness: seed.py only seeds when count==0, so partial deletions never recover."
+}

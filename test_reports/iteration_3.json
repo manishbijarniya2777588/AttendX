@@ -1,0 +1,45 @@
+{
+  "summary": "Iteration 3 backend: 17/17 pytest passed after fixing 2 bugs (excel-commit missing parentContact persist + Socket.IO mounted under /socket.io that was shadowed by frontend ingress). Verified: /auth/refresh (cookie+header, forged rejected, access-token rejected, token_version bump after password change invalidates old refresh); medical scoping (unrelated teacher 403, related teacher 200, HOD CSE 200); SMS mock writes to db.sms_logs with mocked=true on <75% marking; parentContact on POST /users persists; excel-preview requires parentContact column; excel-commit now persists parentContact; Socket.IO handshake OK with valid JWT, rejected for garbage; POST /timetable writes audit(create); PATCH /timetable/{id}/day moves day, clash returns 409; DELETE writes audit(delete); HOD audit scoped to own dept; teacher/student get 403. Frontend smoke: admin sidebar shows TT Editor + Audit Log; /admin/editor renders weekly grid with 3 seeded CSE301 slots and dnd cards; /audit renders timeline with create/update/delete badges and diff JSON blocks.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "Socket.IO WebSocket upgrade", "issue": "Browser console shows 'WebSocket connection to wss://.../api/socket.io/ closed before the connection is established' - k8s ingress likely does not proxy websocket upgrades. socket.io-client gracefully falls back to long-polling (connection still works) but adds noisy warnings and slight latency. Consider adding `transports: ['polling']` on the client to silence, or enabling WS in ingress."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_iteration3.py",
+    "/app/test_reports/pytest/iter3_results.xml"
+  ],
+  "action_items": [
+    "(Informational) Decide whether to force Socket.IO client to `transports: ['polling']` or ask platform to allow WS upgrades on the ingress for /api/socket.io - functionally fine today because long-polling works.",
+    "(Carry-over from iter 2) Make seed.py timetable seeding self-healing on per-(subject,day,start) key instead of gating on count==0."
+  ],
+  "critical_code_review_comments": [
+    "BUG FIXED: /api/users/excel-commit was parsing parentContact column but never putting it into the inserted doc - parent SMS nudges would silently go to 'contact' fallback for every Excel-imported student. Fixed in routes/users.py.",
+    "BUG FIXED: Socket.IO mounted at /socket.io is NOT reachable through the public ingress (ingress only routes /api/* to backend; /socket.io was going to the frontend app and returning index.html). Changed socketio_path to /api/socket.io in both server.py and frontend/src/store/realtime.jsx. Any playbook/docs that reference /socket.io should be updated.",
+    "routes/medical.py decide(): when a teacher has many subjects the enrolled_ids set is rebuilt on every request; for larger data move the scope check into an aggregation.",
+    "routes/audit.py record(): no try/except around the insert; if the audit write fails (e.g., mongo hiccup) it will raise from the main mutation handler and roll the mutation's HTTP response back. Wrap in try/except so audit failures are logged but never break the mutation.",
+    "services/sms_service.py notify_low_attendance(): nudge is emitted EVERY time attendance is marked while below 75% - for a class of 60, marking 60 absents will write 60 SMS logs per session, per student. Consider dedupe (once per student per subject per day).",
+    "sockets.py: cors_allowed_origins='*' while FastAPI uses os.environ['CORS_ORIGINS'] - two different origin policies; consider aligning to avoid security drift.",
+    "routes/timetable.py PATCH /{id}/day: overlap check uses existing start/end only. If an HOD moves a slot whose start/end was changed in the same flow (via PATCH /{id}), the move endpoint can still land on a stale window. Low priority - UI only ever calls one at a time."
+  ],
+  "updated_files": [
+    "/app/backend/routes/users.py (persist parentContact in excel-commit)",
+    "/app/backend/server.py (socketio_path -> /api/socket.io)",
+    "/app/frontend/src/store/realtime.jsx (path -> /api/socket.io)",
+    "/app/backend/tests/test_iteration3.py (new)"
+  ],
+  "success_rate": {"backend": "100% (17/17)", "frontend": "100% of /admin/editor + /audit + sidebar entries smoke tested"},
+  "test_credentials": "admin/Admin@123, hod.cse/Hod@123, teacher.anil/Teacher@123, 22bcs001/Student@123, 22bcs002/Student@123. Security answer 'delhi'.",
+  "seed_data_creation": "Tests create TEST_* users + one unrelated teacher + temporary timetable slots; cleaned up after each test. One low-attendance SMS log is written intentionally (kept for audit).",
+  "retest_needed": false,
+  "main_agent_can_self_test": true,
+  "should_main_agent_self_test": true,
+  "context_for_next_testing_agent": "Socket.IO is now mounted at /api/socket.io (NOT /socket.io) because k8s ingress only forwards /api/* to backend:8001. Frontend client path matches. Long-polling works; WebSocket upgrade warnings are harmless noise. 2 carryover items: (a) seed timetable self-healing; (b) SMS nudge dedupe per day. test_iteration3.py covers all new iteration-3 features; pre-existing test_mark_and_summary_and_recovery in backend_test.py remains flaky due to cumulative state (iter 2 finding).",
+  "rca of the issue": "Before fix, RealtimeProvider's `io(BACKEND_URL, { path: '/socket.io' })` was silently receiving the frontend's index.html (HTTP 200 with HTML body) because the kubernetes ingress routes only '/api' to backend:8001 and everything else to the React app on :3000. Evidence: curl '.../socket.io/?EIO=4&transport=polling' returned index.html (HTTP 200); curl '.../api/socket.io/?EIO=4&transport=polling' returned 404 before the fix, and returned the expected EIO handshake '0{sid:...}' after moving the mount path. Fix: changed `socketio.ASGIApp(..., socketio_path='/api/socket.io')` in backend/server.py and the matching `path: '/api/socket.io'` in frontend/src/store/realtime.jsx. Identical symptom was masked for the browser by socket.io-client swallowing the non-EIO response and just marking itself disconnected - that's why no error toast was visible in UI."
+}

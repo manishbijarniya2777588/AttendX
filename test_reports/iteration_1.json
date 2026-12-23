@@ -1,0 +1,46 @@
+{
+  "summary": "Full backend + frontend regression for Attendance Management SaaS. All 18 pytest backend tests pass (auth, forgot-password lockout, admin CRUD, Excel upload, attendance mark/summary/recovery, medical flow, alerts, holidays block marking/extra-class, timetable). Core UI flows verified via Playwright: admin login -> /admin users table (search + create dialog), teacher login -> /teacher/mark attendance save, student login -> /student dashboard with CSE301 ring progress + subjects-at-risk.",
+  "backend_issues": {
+    "critical": [],
+    "minor": [
+      {"endpoint": "POST /api/auth/refresh", "issue": "Hard-coded HTTP 501 'Use /auth/login again if access token expired' - refresh token issued on login is effectively unusable. Not blocking since access_token has 12h lifetime and frontend relogins, but real refresh flow is not implemented."},
+      {"endpoint": "POST /api/auth/forgot/reset", "issue": "Bypasses the 2^k lockout check (only /forgot/verify enforces it). A user who knows the answer can reset even while 'locked'. Consider reusing the same lockout gate here for defense-in-depth."},
+      {"endpoint": "POST /api/auth/forgot/verify", "issue": "failed_security_count is never reset when a lockout expires; 3rd subsequent wrong answer (count=6) still increments a new group and doubles lockout further, which is intentional, but success case is the only reset path. Acceptable by spec."}
+    ]
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {"component": "StudentDashboard subject card", "issue": "Prediction hint text (e.g. 'Attend the next X classes in a row to reach 75%') is rendered with very low contrast amber on dark bg - hard to read", "selector": "[data-testid='subject-card-CSE301']", "priority": "LOW"},
+      {"component": "DialogContent (Admin create user, edit user)", "issue": "Accessibility warning: Missing Description or aria-describedby on Radix DialogContent - add DialogDescription to satisfy a11y", "selector": "[data-testid='create-user-btn'] dialog", "priority": "LOW"},
+      {"component": "Student dashboard Recharts", "issue": "Console warning: ResponsiveContainer width(-1) height(-1) - container element is being measured before mount. Provide explicit minHeight or aspect on the chart wrapper", "selector": "student-dashboard chart", "priority": "LOW"}
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {"screen": "Student dashboard", "issues": ["Prediction hint 'Attend the next X classes...' has insufficient contrast against dark card surface"]}
+    ]
+  },
+  "test_report_links": ["/app/backend/tests/backend_test.py", "/app/test_reports/pytest/pytest_results.xml"],
+  "action_items": [
+    "(Low) Implement /api/auth/refresh properly or remove refresh_token from login response to avoid misleading clients.",
+    "(Low) Add lockout check inside /api/auth/forgot/reset (currently only /forgot/verify is gated).",
+    "(Low) Improve contrast on StudentDashboard prediction hint text and add DialogDescription to Radix dialogs.",
+    "(Low) Fix Recharts width(-1)/height(-1) warning by ensuring the ResponsiveContainer parent has a defined height."
+  ],
+  "critical_code_review_comments": [
+    "seed_accounts() is not idempotent w.r.t. demo credentials: if ADMIN_PASSWORD is rotated in .env, existing admin doc is skipped (early-continue on userId match). Consider upserting password_hash when env differs.",
+    "routes/auth.py _compute_lockout_minutes uses 2**groups where groups starts at 1 -> first lockout is 2 min (matches spec). But failed_security_count is NEVER decremented; on successful answer it's reset, but if a user partially fails (1 or 2 fails) then succeeds later, streak_groups is also reset - correct. OK.",
+    "routes/attendance.py _compute_stats safe_bunks formula: `int((present - 0.75*countable)/0.75)` - edge case review: when present/(countable+1)*100 < 75 returns 0 even if percentage is exactly 75. Acceptable.",
+    "Frontend stores access_token in localStorage (XSS risk) alongside httpOnly cookie - document intentional fallback; currently OK.",
+    "routes/users.py update_user: changing userId via PATCH does not bump token_version - a user whose userId was changed by admin still has a valid access token referencing user.id (fine since JWT is keyed on id, not userId).",
+    "routes/medical.py: teacher of any department can approve/reject any medical request (decision endpoint not scoped to teacher's subjects or HOD's department). Consider scoping."
+  ],
+  "updated_files": ["/app/backend/tests/backend_test.py"],
+  "success_rate": {"backend": "100% (18/18)", "frontend": "100% of critical flows (admin users + teacher mark + student dashboard + notification bell)"},
+  "test_credentials": "admin/Admin@123, hod.cse/Hod@123, teacher.anil/Teacher@123, 22bcs001/Student@123, 22bcs002/Student@123. Seeded accounts had already completed first-login with security answer 'delhi' (lowercased) in previous runs.",
+  "seed_data_creation": "Tests create and clean up TEST_* prefixed users and alerts. Attendance records for 2025-09-01..04 are created on CSE301 for demo students (not cleaned up, re-runnable since mark is upsert by subject+student+date).",
+  "retest_needed": false,
+  "should_main_agent_self_test": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "Backend suite at /app/backend/tests/backend_test.py is self-contained and re-runnable (pytest fixtures are function-scoped so change_password test doesn't invalidate other tests). External URL is read from REACT_APP_BACKEND_URL. Demo admin first_login is already false (security answer='delhi'). If tests are run against a fresh DB, _maybe_set_security auto-completes first-login. forgot-lockout test creates a throwaway user so it doesn't lock the real admin. All known flows verified end-to-end.",
+  "rca of the issue": "No blocking bugs. Initial pytest run failed 8 tests because session-scoped admin_token was invalidated by test_change_password_bumps_token_version (token_version++ on change). Fixed by switching fixtures to function scope (fresh login per test)."
+}
